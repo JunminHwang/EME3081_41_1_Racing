@@ -221,3 +221,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local simulation and course data
+runtime/
+Engine/
+gateway/
+_internal/
+serial_gateway/
+logs/
+*.csv
+*.zip
+*.pdf
+.vscode/
+.idea/
