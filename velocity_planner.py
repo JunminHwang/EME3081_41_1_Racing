@@ -2,10 +2,10 @@
 import math
 from config import TARGET_SPEED
 
-VELOCITY_MAX = 15.0
-VELOCITY_AY = 3.0
-VELOCITY_ACCEL = 1.5
-VELOCITY_DECEL = 2.5
+VELOCITY_MAX = 100.0
+VELOCITY_AY = 20.0
+VELOCITY_ACCEL = 2.5
+VELOCITY_DECEL = 3.5
 
 
 def plan_velocity(path):
