@@ -5,10 +5,10 @@ from config import TARGET_SPEED
 # MATLAB experimental settings; not validated CARLA vehicle limits.
 VELOCITY_MAX = 30.0
 VELOCITY_AY = 20.0
-VELOCITY_ACCEL = 7.0
+VELOCITY_ACCEL = 6.0
 VELOCITY_DECEL = 3.5
 VELOCITY_ACCEL_MIN = 2.5
-VELOCITY_ACCEL_C = 98.0
+VELOCITY_ACCEL_C = 100.0
 VELOCITY_ADAPTIVE = True
 VELOCITY_RACING_MODE = True  # False restores the shared baseline speed cap.
 
