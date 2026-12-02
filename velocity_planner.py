@@ -1,32 +1,37 @@
-"""Curvature-based velocity planning with closed-loop acceleration limits."""
+"""Closed-loop velocity planning with curvature-dependent acceleration."""
 import math
 from config import TARGET_SPEED
 
-VELOCITY_MAX = 100.0
+# MATLAB experimental settings; not validated CARLA vehicle limits.
+VELOCITY_MAX = 30.0
 VELOCITY_AY = 20.0
-VELOCITY_ACCEL = 2.5
+VELOCITY_ACCEL = 7.0
 VELOCITY_DECEL = 3.5
+VELOCITY_ACCEL_MIN = 2.5
+VELOCITY_ACCEL_C = 98.0
+VELOCITY_ADAPTIVE = True
+VELOCITY_RACING_MODE = True  # False restores the shared baseline speed cap.
 
 
 def plan_velocity(path):
-    """Return one finite, nonnegative target speed (m/s) per path vertex."""
+    """Return n finite nonnegative target speeds (m/s) on the shared path."""
     n = path.n
-    vmax = min(TARGET_SPEED, VELOCITY_MAX)
-    speeds = [
-        min(vmax, math.sqrt(VELOCITY_AY / max(abs(k), 1e-6)))
-        for k in path.kappa
-    ]
-    start = min(range(n), key=speeds.__getitem__)
-    # Forward acceleration pass, including the closing segment.
-    for step in range(n):
-        i = (start + step) % n
-        j = (i + 1) % n
-        ds = path.s[i + 1] - path.s[i]
-        speeds[j] = min(speeds[j], math.sqrt(speeds[i] ** 2 + 2 * VELOCITY_ACCEL * ds))
-    # Backward braking pass for upcoming curves.
-    for step in range(n):
-        i = (start - step - 1) % n
-        j = (i + 1) % n
-        ds = path.s[i + 1] - path.s[i]
-        speeds[i] = min(speeds[i], math.sqrt(speeds[j] ** 2 + 2 * VELOCITY_DECEL * ds))
+    vmax = VELOCITY_MAX if VELOCITY_RACING_MODE else min(TARGET_SPEED, VELOCITY_MAX)
+    speeds = [min(vmax, math.sqrt(VELOCITY_AY / max(abs(k), 1e-6)))
+              for k in path.kappa]
+    accel = [max(VELOCITY_ACCEL_MIN, VELOCITY_ACCEL / (1.0 + VELOCITY_ACCEL_C * abs(k)))
+             if VELOCITY_ADAPTIVE else VELOCITY_ACCEL for k in path.kappa]
+
+    # MATLAB uses three cyclic forward/backward sweeps. Use actual segment
+    # lengths rather than MATLAB's uniform ds, including the closing segment.
+    for _ in range(3):
+        for i in range(n):
+            j = (i + 1) % n
+            ds = path.s[i + 1] - path.s[i]
+            a_local = min(accel[i], accel[j])
+            speeds[j] = min(speeds[j], math.sqrt(speeds[i] ** 2 + 2 * a_local * ds))
+        for i in range(n - 1, -1, -1):
+            j = (i + 1) % n
+            ds = path.s[i + 1] - path.s[i]
+            speeds[i] = min(speeds[i], math.sqrt(speeds[j] ** 2 + 2 * VELOCITY_DECEL * ds))
     return speeds
