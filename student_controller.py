@@ -491,11 +491,11 @@ def check_planned_path(reference_points, planned, obstacles=PP_OBSTACLES):
 
 # MATLAB experimental settings; not validated CARLA vehicle limits.
 VELOCITY_MAX = 15.28
-VELOCITY_AY = 40.0
-VELOCITY_ACCEL = 10.0
+VELOCITY_AY = 7.0
+VELOCITY_ACCEL = 6.5
 VELOCITY_DECEL = 3.5
-VELOCITY_ACCEL_MIN = 3.0
-VELOCITY_ACCEL_C = 60.0
+VELOCITY_ACCEL_MIN = 2.0
+VELOCITY_ACCEL_C = 45.0
 VELOCITY_ADAPTIVE = True
 VELOCITY_RACING_MODE = os.environ.get("RACING_SPEED_MODE", "baseline").strip().lower() == "racing"
 # Baseline by default; set RACING_SPEED_MODE=racing to enable experimental limits.
