@@ -1,18 +1,52 @@
 """Path planning interface: replace the stub without changing the contract."""
 
 import math
+import os
 from config import WHEELBASE, MAX_STEER
 from reference_path import ReferencePath
 
 # ---------------------------------------------------------------------------
 # 코스 데이터 (CARLA 월드 좌표, m) - 공지사항 '사전 공지 데이터' 기준
 # ---------------------------------------------------------------------------
-PP_OBSTACLES = (
-    (84.0, -59.4),     # 태그 1: 동쪽 세로 직선
-    (60.71, -67.66),   # 태그 2: 남쪽 반환 구간 (커브 바로 옆)
-    (-5.625, 24.0),    # 태그 3: 북서쪽 가로 직선
-    (64.975, 24.0),    # 태그 4: 북동쪽 가로 직선 (커브 바로 옆)
-)
+PP_OBSTACLE_TAGS = {
+    1: (84.0, -59.4),     # 태그 1: 동쪽 세로 직선
+    2: (60.71, -67.66),   # 태그 2: 남쪽 반환 구간 (커브 바로 옆)
+    3: (-5.625, 24.0),    # 태그 3: 북서쪽 가로 직선
+    4: (64.975, 24.0),    # 태그 4: 북동쪽 가로 직선 (커브 바로 옆)
+}
+PP_OBSTACLES = tuple(PP_OBSTACLE_TAGS[t] for t in sorted(PP_OBSTACLE_TAGS))   # 전체 4곳
+
+# ---------------------------------------------------------------------------
+# 이번 주행에서 피할 태그 고르기 (환경변수 RACING_OBSTACLES)
+#   설정 안 함      → 4곳 모두 피함 (가장 안전한 기본값)
+#   "1,3"          → 태그 1, 3만 피하고 나머지 자리는 직진
+#   "none"         → 아무것도 피하지 않음 (장애물 없는 연습용)
+# 주행 중에는 장애물을 감지할 수 없으므로, 실제로 놓인 태그를 출발 전에 정확히
+# 지정해야 한다. 잘못 지정하면 충돌한다. 모르면 설정하지 말 것.
+# ---------------------------------------------------------------------------
+PP_TAGS_ENV = "RACING_OBSTACLES"
+
+
+def pp_active_tags(text=None):
+    """환경변수(또는 text) 값을 읽어 피할 태그 번호 튜플을 돌려준다. 잘못된 값이면 에러."""
+    if text is None:
+        text = os.environ.get(PP_TAGS_ENV)
+    if text is None or not text.strip():
+        return tuple(sorted(PP_OBSTACLE_TAGS))
+    if text.strip().lower() in ("none", "0", "off"):
+        return ()
+    tags = []
+    for part in text.replace(" ", "").split(","):
+        if not part.isdigit() or int(part) not in PP_OBSTACLE_TAGS:
+            raise ValueError(f"{PP_TAGS_ENV}={text!r}: use tag numbers 1-4 separated by commas, or 'none'")
+        if int(part) not in tags:
+            tags.append(int(part))
+    return tuple(sorted(tags))
+
+
+def pp_active_obstacles(text=None):
+    """선택된 태그의 장애물 좌표 튜플."""
+    return tuple(PP_OBSTACLE_TAGS[t] for t in pp_active_tags(text))
 PP_ROAD_HALF_WIDTH = 4.0          # 도로 폭 8 m의 절반. 기준 경로가 도로 중앙이라고 가정 (CARLA에서 확인 필요)
 
 # ---------------------------------------------------------------------------
@@ -120,13 +154,18 @@ def _pp_obstacle_targets(path, obstacles):
     return [(s, t) for s, t, _ in targets]
 
 
-def plan_path(points, obstacles=PP_OBSTACLES):
+def plan_path(points, obstacles=None):
     """기준 경로 points를 받아 장애물을 피하는 새 경로를 돌려준다.
 
     입력 : 주행 순서대로 정렬된 (x, y) 튜플 (CARLA 월드 좌표, m). 수정하지 않는다.
     출력 : 같은 순서·같은 출발점의 (x, y) 리스트, 폐곡선.
     obstacles : 피할 장애물 중심 좌표 목록. () 를 주면 기준 경로를 그대로 반환.
+                생략하면 환경변수 RACING_OBSTACLES로 고른 태그를 피한다 (기본: 4곳 모두).
     """
+    if obstacles is None:
+        obstacles = pp_active_obstacles()
+        tags = pp_active_tags()
+        print(f"[path_planner] avoiding obstacle tags: {', '.join(map(str, tags)) or 'none'}")
     # ReferencePath: 각 점의 누적 거리 s, 방향 yaw, 곡률 kappa를 계산해 주는 공통 클래스
     path = ReferencePath(points)
     targets = _pp_obstacle_targets(path, obstacles)
