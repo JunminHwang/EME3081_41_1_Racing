@@ -537,7 +537,7 @@ BASELINE_K_E = 1.0
 BASELINE_K_SOFT = 1.0  # m/s
 BASELINE_KP = 0.35
 BASELINE_KI = 0.08
-BASELINE_KD = 0.01  # set to 0.0 to reproduce E3
+BASELINE_KD = 0.0  # Integral-reset PI baseline; 0.01 for PID comparison
 D_FILTER_TAU = 0.15  # seconds
 MAX_TRACK_DISTANCE = 2.5  # m; stop and inspect
 
