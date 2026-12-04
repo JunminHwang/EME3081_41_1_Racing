@@ -541,7 +541,7 @@ MAX_TRACK_DISTANCE = 2.5  # m; stop and inspect
 
 
 class StanleyBaseline:
-    """Front-axle Stanley + PI with the existing team module interface."""
+    """Front-axle Stanley + integral-reset PI with brake priority."""
 
     def __init__(self, path, speeds, *, k_e=BASELINE_K_E,
                  k_soft=BASELINE_K_SOFT, kp=BASELINE_KP, ki=BASELINE_KI,
@@ -596,13 +596,18 @@ class StanleyBaseline:
         # Keep the shared velocity-planning interface and interpolate in arc length.
         v_ref = self.path.interpolate(self.speeds, s)
         error = v_ref - speed
-        trial = self.integral + error * CONTROL_DT
-        u_trial = self.kp * error + self.ki * trial
-        # Conditional integration: do not integrate further into saturation.
-        if (-1.0 <= u_trial <= 1.0 or (u_trial > 1.0 and error < 0.0)
-                or (u_trial < -1.0 and error > 0.0)):
-            self.integral = trial
-        effort = clip(self.kp * error + self.ki * self.integral, -1.0, 1.0)
+        # Reset accumulated acceleration effort on overspeed.
+        # Keep PI for acceleration and P braking for overspeed.
+        if error < 0.0:
+            self.integral = 0.0
+            effort = self.kp * error
+        else:
+            trial = self.integral + error * CONTROL_DT
+            u_trial = self.kp * error + self.ki * trial
+            if self.ki > 0.0 and u_trial <= 1.0:
+                self.integral = trial
+            effort = self.kp * error + self.ki * self.integral
+        effort = clip(effort, -1.0, 1.0)
         throttle, brake = max(0.0, effort), max(0.0, -effort)
 
         # Preserve the integration logger's existing ten-field contract.
