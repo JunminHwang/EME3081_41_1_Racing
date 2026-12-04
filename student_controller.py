@@ -15,7 +15,7 @@ from pathlib import Path
 # ============================================================================
 
 STANLEY_K = 1.65
-TARGET_SPEED = 3.0   # m/s; conservative baseline, not racing speed
+TARGET_SPEED = 15.28   # m/s; conservative baseline, not racing speed
 SPEED_KP = 0.8
 
 WHEELBASE = 1.023
