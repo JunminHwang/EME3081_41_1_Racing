@@ -537,25 +537,31 @@ BASELINE_K_E = 1.0
 BASELINE_K_SOFT = 1.0  # m/s
 BASELINE_KP = 0.35
 BASELINE_KI = 0.08
+BASELINE_KD = 0.0  # Integral-reset PI baseline; 0.01 for PID comparison
+D_FILTER_TAU = 0.15  # seconds
 MAX_TRACK_DISTANCE = 2.5  # m; stop and inspect
 
 
 class StanleyBaseline:
-    """Front-axle Stanley + PI with the existing team module interface."""
+    """Front-axle Stanley + integral-reset PID with brake priority."""
 
     def __init__(self, path, speeds, *, k_e=BASELINE_K_E,
                  k_soft=BASELINE_K_SOFT, kp=BASELINE_KP, ki=BASELINE_KI,
-                 curvature_feedforward=False):
+                 curvature_feedforward=False, kd=BASELINE_KD):
         self.path = path
         self.speeds = tuple(speeds)
         if len(self.speeds) != path.n or not all(
                 math.isfinite(v) and v >= 0 for v in self.speeds):
             raise ValueError("Velocity profile must contain n finite nonnegative speeds")
-        if not all(math.isfinite(v) and v >= 0 for v in (k_e, kp, ki)):
+        if not all(math.isfinite(v) and v >= 0 for v in (k_e, kp, ki, kd)):
             raise ValueError("Controller gains must be finite and nonnegative")
         if not math.isfinite(k_soft) or k_soft <= 0:
             raise ValueError("Softening constant must be finite and positive")
         self.k_e, self.k_soft, self.kp, self.ki = k_e, k_soft, kp, ki
+        self.kd = kd
+        self.prev_speed = None
+        self.filtered_accel = 0.0
+        self.longitudinal_last = None
         self.curvature_feedforward = curvature_feedforward
         self.prev_s = None
         self.progress = 0.0
@@ -596,13 +602,32 @@ class StanleyBaseline:
         # Keep the shared velocity-planning interface and interpolate in arc length.
         v_ref = self.path.interpolate(self.speeds, s)
         error = v_ref - speed
-        trial = self.integral + error * CONTROL_DT
-        u_trial = self.kp * error + self.ki * trial
-        # Conditional integration: do not integrate further into saturation.
-        if (-1.0 <= u_trial <= 1.0 or (u_trial > 1.0 and error < 0.0)
-                or (u_trial < -1.0 and error > 0.0)):
-            self.integral = trial
-        effort = clip(self.kp * error + self.ki * self.integral, -1.0, 1.0)
+        # Derivative on measurement avoids derivative kick on reference changes.
+        dt = CONTROL_DT
+        raw_accel = 0.0 if self.prev_speed is None else (speed - self.prev_speed) / dt
+        self.prev_speed = speed
+        alpha = dt / (D_FILTER_TAU + dt)
+        self.filtered_accel += alpha * (raw_accel - self.filtered_accel)
+        p_term = self.kp * error
+        d_term = -self.kd * self.filtered_accel
+
+        # Preserve E3's overspeed brake priority. In particular, a positive
+        # D term during deceleration must not cancel the P braking command.
+        reset = error < 0.0
+        if reset:
+            self.integral = 0.0
+            effort_raw = min(p_term, p_term + d_term)
+        else:
+            trial = self.integral + error * dt
+            u_trial = p_term + self.ki * trial + d_term
+            if self.ki > 0.0 and u_trial <= 1.0:
+                self.integral = trial
+            effort_raw = p_term + self.ki * self.integral + d_term
+        effort = clip(effort_raw, -1.0, 1.0)
+        self.longitudinal_last = (error, p_term, self.ki * self.integral,
+                                  d_term, self.integral, int(reset),
+                                  raw_accel, self.filtered_accel,
+                                  effort_raw, effort, dt)
         throttle, brake = max(0.0, effort), max(0.0, -effort)
 
         # Preserve the integration logger's existing ten-field contract.
@@ -654,7 +679,10 @@ def main():
             writer.writerow(["wall_time_s","x_m","y_m","yaw_rad","speed_mps",
                 "measured_steering_rad","target_mps","s_m","distance_m","cte_m",
                 "heading_error_rad","curvature_1pm","ff_rad","cte_term_rad",
-                "requested_rad","limited_rad","throttle","steer","brake"])
+                "requested_rad","limited_rad","throttle","steer","brake",
+                "speed_error_mps","p_term","i_term","d_term","integral_state",
+                "integral_reset_flag","raw_accel_mps2","filtered_accel_mps2",
+                "effort_raw","effort_clipped","control_dt_s"])
             count = 0
             while True:
                 state = client.step()
@@ -662,7 +690,8 @@ def main():
                 client.send_control(cmd)
                 elapsed = time.monotonic()-start
                 writer.writerow([elapsed,state.x_m,state.y_m,state.heading_rad,state.velocity_mps,
-                    state.steering_angle_rad,*_controller.last,cmd.throttle,cmd.steer,cmd.brake])
+                    state.steering_angle_rad,*_controller.last,cmd.throttle,cmd.steer,cmd.brake,
+                    *_controller.longitudinal_last])
                 if count % 60 == 0:
                     f.flush()
                     print(f"t={elapsed:.1f}s v={state.velocity_mps:.2f} "
