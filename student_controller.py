@@ -539,6 +539,7 @@ BASELINE_KP = 0.35
 BASELINE_KI = 0.08
 BASELINE_KD = 0.0  # Integral-reset PI baseline; 0.01 for PID comparison
 D_FILTER_TAU = 0.15  # seconds
+CURVATURE_FF_GAIN = 0.50  # selected from final-course preview; 0.0 disables feedforward
 MAX_TRACK_DISTANCE = 2.5  # m; stop and inspect
 
 
@@ -547,7 +548,8 @@ class StanleyBaseline:
 
     def __init__(self, path, speeds, *, k_e=BASELINE_K_E,
                  k_soft=BASELINE_K_SOFT, kp=BASELINE_KP, ki=BASELINE_KI,
-                 curvature_feedforward=False, kd=BASELINE_KD):
+                 curvature_feedforward=False, kd=BASELINE_KD,
+                 curvature_ff_gain=1.0):
         self.path = path
         self.speeds = tuple(speeds)
         if len(self.speeds) != path.n or not all(
@@ -562,7 +564,10 @@ class StanleyBaseline:
         self.prev_speed = None
         self.filtered_accel = 0.0
         self.longitudinal_last = None
+        if not math.isfinite(curvature_ff_gain) or not 0.0 <= curvature_ff_gain <= 1.0:
+            raise ValueError("Curvature feedforward gain must be in [0, 1]")
         self.curvature_feedforward = curvature_feedforward
+        self.curvature_ff_gain = curvature_ff_gain
         self.prev_s = None
         self.progress = 0.0
         self.integral = 0.0
@@ -592,7 +597,10 @@ class StanleyBaseline:
         # CARLA +yaw and +steer both turn toward +y from +x.
         e_y = -math.sin(ref_yaw) * (qx - fx) + math.cos(ref_yaw) * (qy - fy)
         cte = math.atan2(self.k_e * e_y, speed + self.k_soft)
-        ff = math.atan(WHEELBASE * kappa) if self.curvature_feedforward else 0.0
+        # Experimental correction: front-axle Stanley already accounts for
+        # part of the required turn through its heading error.
+        ff = (self.curvature_ff_gain * math.atan(WHEELBASE * kappa)
+              if self.curvature_feedforward else 0.0)
         requested = heading + cte + ff
         limited = clip(requested, -MAX_STEER, MAX_STEER)
         delta = clip(limited, self.last_delta - STEER_RATE * CONTROL_DT,
@@ -645,7 +653,10 @@ _controller = None
 
 def make_controller(filename):
     path = ReferencePath(plan_path(load_xy(filename)))
-    return StanleyBaseline(path, plan_velocity(path))
+    # Override the gain without editing the file between comparison runs.
+    gain = float(os.environ.get("RACING_CURVATURE_FF_GAIN", str(CURVATURE_FF_GAIN)))
+    return StanleyBaseline(path, plan_velocity(path),
+                           curvature_feedforward=(gain != 0.0), curvature_ff_gain=gain)
 
 
 def compute_control(state):
@@ -670,6 +681,8 @@ def main():
     _controller = make_controller(args.path)
     print(f"Path: {args.path} | {_controller.path.n} points | {_controller.path.length:.1f} m")
     print(f"K={STANLEY_K}, baseline target={TARGET_SPEED}, Kp={SPEED_KP}")
+    print(f"Curvature FF gain={_controller.curvature_ff_gain:g} | "
+          f"longitudinal Kp={_controller.kp:g}, Ki={_controller.ki:g}, Kd={_controller.kd:g}")
     client = CarlaControlClient(CarlaConfig(host=args.host, port=args.port))
     try:
         client.connect()
