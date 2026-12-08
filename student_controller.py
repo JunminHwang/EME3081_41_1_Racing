@@ -132,10 +132,10 @@ class ReferencePath:
 # 코스 데이터 (CARLA 월드 좌표, m) - 공지사항 '사전 공지 데이터' 기준
 # ---------------------------------------------------------------------------
 PP_OBSTACLE_TAGS = {
-    1: (84.0, -59.4),     # 태그 1: 동쪽 세로 직선
-    2: (60.71, -67.66),   # 태그 2: 남쪽 반환 구간 (커브 바로 옆)
-    3: (-5.625, 24.0),    # 태그 3: 북서쪽 가로 직선
-    4: (64.975, 24.0),    # 태그 4: 북동쪽 가로 직선 (커브 바로 옆)
+    1: (-196.77, 223.91),    
+    2: (-248.85, 138.42),  
+    3: (-69.44, -48.91),   
+    4: (79.53, -75.77),  
 }
 PP_OBSTACLES = tuple(PP_OBSTACLE_TAGS[t] for t in sorted(PP_OBSTACLE_TAGS))   # 전체 4곳
 
@@ -195,7 +195,7 @@ PP_SIDE_WINDOW = 12.0             # 비켜갈 방향을 정할 때 장애물 앞
 # ---------------------------------------------------------------------------
 # 레이싱 라인 (코너를 크게 돌아 감속을 줄이는 경로)
 # ---------------------------------------------------------------------------
-PP_RACE_HALF_WIDTH = 1.5          # 레이싱 라인이 기준 경로에서 벗어날 수 있는 최대 거리 (m). 0이면 끔
+PP_RACE_HALF_WIDTH = 2.4          # 레이싱 라인이 기준 경로에서 벗어날 수 있는 최대 거리 (m). 0이면 끔
 #   도로 끝까지의 한계는 2.9 m. 기준 경로가 도로 중앙이 아닐 수도 있어서 여유를 둔 값.
 #   1.0 m만 써도 이상적 랩타임 개선의 대부분을 얻는다 (연습 코스 계산 기준).
 PP_RACE_CENTER_WEIGHT = 1e-4      # 직선에서는 가운데로 돌아오려는 성질의 세기 (클수록 덜 벗어남)
@@ -491,11 +491,11 @@ def check_planned_path(reference_points, planned, obstacles=PP_OBSTACLES):
 
 # MATLAB experimental settings; not validated CARLA vehicle limits.
 VELOCITY_MAX = 15.28
-VELOCITY_AY = 7.0
-VELOCITY_ACCEL = 6.5
-VELOCITY_DECEL = 3.5
-VELOCITY_ACCEL_MIN = 2.0
-VELOCITY_ACCEL_C = 45.0
+VELOCITY_AY = 11
+VELOCITY_ACCEL = 7.5
+VELOCITY_DECEL = 4.5
+VELOCITY_ACCEL_MIN = 3.5
+VELOCITY_ACCEL_C = 9.0
 VELOCITY_ADAPTIVE = True
 VELOCITY_RACING_MODE = os.environ.get("RACING_SPEED_MODE", "baseline").strip().lower() == "racing"
 # Baseline by default; set RACING_SPEED_MODE=racing to enable experimental limits.
