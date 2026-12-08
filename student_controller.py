@@ -491,14 +491,15 @@ def check_planned_path(reference_points, planned, obstacles=PP_OBSTACLES):
 
 # MATLAB experimental settings; not validated CARLA vehicle limits.
 VELOCITY_MAX = 15.28
-VELOCITY_AY = 7.0
-VELOCITY_ACCEL = 6.5
-VELOCITY_DECEL = 3.5
-VELOCITY_ACCEL_MIN = 2.0
-VELOCITY_ACCEL_C = 45.0
+VELOCITY_AY = 25
+VELOCITY_ACCEL = 8.5
+VELOCITY_DECEL = 6.5
+VELOCITY_ACCEL_MIN = 4.5
+VELOCITY_ACCEL_C = 5.0
 VELOCITY_ADAPTIVE = True
 VELOCITY_RACING_MODE = os.environ.get("RACING_SPEED_MODE", "baseline").strip().lower() == "racing"
 # Baseline by default; set RACING_SPEED_MODE=racing to enable experimental limits.
+
 
 
 def plan_velocity(path):
@@ -507,23 +508,41 @@ def plan_velocity(path):
     vmax = VELOCITY_MAX if VELOCITY_RACING_MODE else min(TARGET_SPEED, VELOCITY_MAX)
     speeds = [min(vmax, math.sqrt(VELOCITY_AY / max(abs(k), 1e-6)))
               for k in path.kappa]
+
+    # ===== 추가 코드 시작 =====
+    SMOOTH_DISTANCE = 6.0
+
+    raw_speeds = speeds.copy()
+
+    speeds = [
+        min(
+            raw_speeds[j]
+            for j in range(n)
+            if abs(_pp_arc_gap(path, path.s[i], path.s[j]))
+            <= SMOOTH_DISTANCE
+        )
+        for i in range(n)
+    ]
+    # ===== 추가 코드 끝 =====
+    # 코너 내부의 불필요한 재가속 및 재감속을 억제하기 위한 속도 계획
+    
     accel = [max(VELOCITY_ACCEL_MIN, VELOCITY_ACCEL / (1.0 + VELOCITY_ACCEL_C * abs(k)))
              if VELOCITY_ADAPTIVE else VELOCITY_ACCEL for k in path.kappa]
 
-    # MATLAB uses three cyclic forward/backward sweeps. Use actual segment
-    # lengths rather than MATLAB's uniform ds, including the closing segment.
+    # Forward / Backward Sweep
     for _ in range(3):
         for i in range(n):
             j = (i + 1) % n
             ds = path.s[i + 1] - path.s[i]
             a_local = min(accel[i], accel[j])
             speeds[j] = min(speeds[j], math.sqrt(speeds[i] ** 2 + 2 * a_local * ds))
+
         for i in range(n - 1, -1, -1):
             j = (i + 1) % n
             ds = path.s[i + 1] - path.s[i]
             speeds[i] = min(speeds[i], math.sqrt(speeds[j] ** 2 + 2 * VELOCITY_DECEL * ds))
-    return speeds
 
+    return speeds
 
 # ============================================================================
 # 05 VEHICLE CONTROL (vehicle-control)
