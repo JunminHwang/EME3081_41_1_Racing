@@ -539,7 +539,7 @@ BASELINE_KP = 0.35
 BASELINE_KI = 0.08
 BASELINE_KD = 0.0  # Integral-reset PI baseline; 0.01 for PID comparison
 D_FILTER_TAU = 0.15  # seconds
-CURVATURE_FF_GAIN = 0.25  # experimental; 0.0 reproduces the merged PI baseline
+CURVATURE_FF_GAIN = 0.50  # selected from final-course preview; 0.0 disables feedforward
 MAX_TRACK_DISTANCE = 2.5  # m; stop and inspect
 
 
