@@ -199,12 +199,19 @@ PP_RACE_HALF_WIDTH = 2.4          # 레이싱 라인이 기준 경로에서 벗�
 #   도로 끝까지의 한계는 2.9 m. 기준 경로가 도로 중앙이 아닐 수도 있어서 여유를 둔 값.
 #   1.0 m만 써도 이상적 랩타임 개선의 대부분을 얻는다 (연습 코스 계산 기준).
 PP_RACE_CENTER_WEIGHT = 1e-4      # 직선에서는 가운데로 돌아오려는 성질의 세기 (클수록 덜 벗어남)
-PP_RACE_ITERS = 1500              # 최적화 반복 횟수 (연습 코스 기준 약 1초)
+PP_RACE_ITERS = 3000              # 최적화 반복 횟수 (코너 가중치 때문에 수렴이 느려져 1500 → 3000)
 PP_RACE_START_FIX = 3.0           # 출발점 앞뒤 ±3 m는 기준 경로 그대로 (차가 스폰되는 위치와 맞춤)
 PP_RACE_KAPPA_TARGET = 0.9 * PP_KAPPA_LIMIT   # 레이싱 라인이 넘지 않을 곡률 (약 0.257 1/m, 반지름 약 3.9 m)
 PP_RACE_GUARD_ROUNDS = 4          # 그래도 넘는 곳이 있으면 그 주변만 바깥쪽으로 밀며 다시 최적화하는 횟수
 PP_RACE_GUARD_WINDOW = 6.0        # 다시 조일 때 문제 지점 앞뒤로 함께 조이는 거리 (m)
 PP_RACE_GUARD_STEP = 0.3          # 한 번에 바깥쪽으로 미는 거리 (m)
+# 코너 가중치: 속도를 깎는 급한 곳의 꺾임에 더 큰 벌점을 준다 (맵과 무관, 곡률로만 판단)
+#   가중치 = 1 + GAIN × (max(0, 주변 평균 |곡률| - CORNER_KAPPA) / 0.1)²
+#   → 직선·완만한 곳은 1 이라 조금 휘어도 싸고, 급커브는 비싸서
+#     최적화가 직선 쪽에서 미리 바깥으로 빠져 코너를 더 크게 돌게 된다.
+PP_RACE_CORNER_KAPPA = 0.064      # 이보다 급하면 속도가 곡률에 묶이는 코너로 본다 (실측 횡가속도 약 15 / 최고속도² ≈ 0.064)
+PP_RACE_CORNER_GAIN = 3.0         # 급커브 벌점 세기. 0이면 끔 (기존과 같은 '꺾임 총합 최소')
+PP_RACE_CORNER_SMOOTH = 2.0       # 곡률을 앞뒤 ±2 m 평균해서 쓴다 (점 하나의 튀는 값 무시)
 
 
 def _pp_arc_gap(path, s_a, s_b):
@@ -363,12 +370,35 @@ def _pp_race_bounds(path, targets, inner_cap=None):
     return lo, hi
 
 
-def _pp_race_offsets(path, targets, start=None, inner_cap=None):
+def _pp_corner_weights(path):
+    """점마다 꺾임 벌점의 가중치 W_i (≥ 1). PP_RACE_CORNER_* 설명 참고.
+
+    기준 경로의 |곡률|을 앞뒤 ±PP_RACE_CORNER_SMOOTH m 평균한 값 K_i 로
+    W_i = 1 + GAIN × (max(0, K_i - PP_RACE_CORNER_KAPPA) / 0.1)²
+    """
+    n = path.n
+    weights = []
+    for i in range(n):
+        total, count = abs(path.kappa[i]), 1
+        for direction in (1, -1):
+            j = (i + direction) % n
+            while j != i and abs(_pp_arc_gap(path, path.s[j], path.s[i])) <= PP_RACE_CORNER_SMOOTH:
+                total += abs(path.kappa[j])
+                count += 1
+                j = (j + direction) % n
+        excess = max(0.0, total / count - PP_RACE_CORNER_KAPPA) / 0.1
+        weights.append(1.0 + PP_RACE_CORNER_GAIN * excess * excess)
+    return weights
+
+
+def _pp_race_offsets(path, targets, start=None, inner_cap=None, weights=None):
     """[레이싱 모드] 곡률이 가장 작아지는 옆 이동량 d를 최적화로 구한다.
 
     점 i의 새 위치 P_i = R_i + d_i·N_i  (R: 기준 점, N: 왼쪽 법선)
-    최소화할 값 = Σ |P_(i-1) - 2·P_i + P_(i+1)|²  +  가중치 × Σ d_i²
+    최소화할 값 = Σ W_i·|P_(i-1) - 2·P_i + P_(i+1)|²  +  가중치 × Σ d_i²
       - 앞항: 연속한 세 점이 얼마나 꺾였는지(≈ 곡률²). 작을수록 코너를 크게 돈다.
+        W_i(코너 가중치, 없으면 1)가 큰 급커브일수록 꺾임을 더 아껴서,
+        그 앞 직선에서 미리 바깥으로 빠지는 쪽을 택하게 된다.
       - 뒷항: 필요 없으면 도로 가운데로 돌아오게 하는 약한 힘.
     조건  = lo_i ≤ d_i ≤ hi_i  (도로 폭, 출발점, 장애물)
 
@@ -382,20 +412,31 @@ def _pp_race_offsets(path, targets, start=None, inner_cap=None):
     nx = [-math.sin(a) for a in path.yaw]
     ny = [math.cos(a) for a in path.yaw]
     w = PP_RACE_CENTER_WEIGHT
-    step = 1.0 / (32.0 + 2.0 * w)   # 1 / (기울기의 최대 변화율)
+    cw = weights if weights is not None else [1.0] * n
+    step = 1.0 / (32.0 * max(cw) + 2.0 * w)   # 1 / (기울기의 최대 변화율)
     d = [min(hi[i], max(lo[i], (start[i] if start else 0.0))) for i in range(n)]
+    # 이전 해에서 이어서 풀 때(start 있음)는 이미 답 근처라 반복을 절반만 한다.
+    iters = PP_RACE_ITERS if start is None else PP_RACE_ITERS // 2
+
+    def prev(a):
+        return a[-1:] + a[:-1]          # prev(a)[i] = a[i-1]  (폐곡선이라 처음의 앞은 끝)
+
+    def nxt(a):
+        return a[1:] + a[:1]            # nxt(a)[i]  = a[i+1]
+
     y, t = d[:], 1.0
-    for _ in range(PP_RACE_ITERS):
-        px = [rx[i] + y[i] * nx[i] for i in range(n)]
-        py = [ry[i] + y[i] * ny[i] for i in range(n)]
-        qx = [px[i - 1] - 2.0 * px[i] + px[(i + 1) % n] for i in range(n)]
-        qy = [py[i - 1] - 2.0 * py[i] + py[(i + 1) % n] for i in range(n)]
-        gx = [qx[i - 1] - 2.0 * qx[i] + qx[(i + 1) % n] for i in range(n)]
-        gy = [qy[i - 1] - 2.0 * qy[i] + qy[(i + 1) % n] for i in range(n)]
-        new = [min(hi[i], max(lo[i], y[i] - step * (2.0 * (gx[i] * nx[i] + gy[i] * ny[i]) + 2.0 * w * y[i])))
-               for i in range(n)]
+    for _ in range(iters):
+        px = [a + b * c for a, b, c in zip(rx, y, nx)]
+        py = [a + b * c for a, b, c in zip(ry, y, ny)]
+        qx = [c * (a - 2.0 * b + e) for c, a, b, e in zip(cw, prev(px), px, nxt(px))]
+        qy = [c * (a - 2.0 * b + e) for c, a, b, e in zip(cw, prev(py), py, nxt(py))]
+        gx = [a - 2.0 * b + e for a, b, e in zip(prev(qx), qx, nxt(qx))]
+        gy = [a - 2.0 * b + e for a, b, e in zip(prev(qy), qy, nxt(qy))]
+        new = [min(h, max(l, yi - step * (2.0 * (gxi * nxi + gyi * nyi) + 2.0 * w * yi)))
+               for l, h, yi, gxi, gyi, nxi, nyi in zip(lo, hi, y, gx, gy, nx, ny)]
         t_next = (1.0 + math.sqrt(1.0 + 4.0 * t * t)) / 2.0
-        y = [new[i] + (t - 1.0) / t_next * (new[i] - d[i]) for i in range(n)]
+        momentum = (t - 1.0) / t_next
+        y = [a + momentum * (a - b) for a, b in zip(new, d)]
         d, t = new, t_next
     return d
 
@@ -410,7 +451,8 @@ def _pp_race_line(path, targets, start=None):
     """레이싱 라인을 구하고, 곡률이 PP_RACE_KAPPA_TARGET 을 넘는 곳이 남으면 그 주변만
     안쪽 이동 한계를 PP_RACE_GUARD_STEP 씩 줄여 다시 최적화한다 (맵 형태와 무관한 일반 규칙)."""
     inner_cap = [math.inf] * path.n
-    offsets = _pp_race_offsets(path, targets, start)
+    weights = _pp_corner_weights(path)
+    offsets = _pp_race_offsets(path, targets, start, weights=weights)
     for _ in range(PP_RACE_GUARD_ROUNDS):
         kappa = ReferencePath(_pp_apply_offsets(path, offsets)).kappa
         bad = [i for i in range(path.n) if abs(kappa[i]) > PP_RACE_KAPPA_TARGET]
@@ -421,7 +463,7 @@ def _pp_race_line(path, targets, start=None):
                 if abs(_pp_arc_gap(path, path.s[i], path.s[b])) <= PP_RACE_GUARD_WINDOW:
                     inside = offsets[i] if path.kappa[i] > 0 else -offsets[i]   # 지금 안쪽으로 간 거리
                     inner_cap[i] = min(inner_cap[i], max(0.0, inside - PP_RACE_GUARD_STEP))
-        offsets = _pp_race_offsets(path, targets, offsets, inner_cap)
+        offsets = _pp_race_offsets(path, targets, offsets, inner_cap, weights)
     return offsets
 
 

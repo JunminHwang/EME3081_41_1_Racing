@@ -43,5 +43,22 @@ class CurvatureGuardTests(unittest.TestCase):
         self.assertEqual(sc.plan_path(track, obstacles=())[0], track[0])
 
 
+class CornerWeightTests(unittest.TestCase):
+    def test_weights_only_raise_tight_corners(self):
+        path = sc.ReferencePath(loop_with_hairpin())
+        weights = sc._pp_corner_weights(path)
+        for k, w in zip(path.kappa, weights):
+            self.assertGreaterEqual(w, 1.0)
+            if abs(k) < 1e-6:                     # middle of a straight
+                self.assertAlmostEqual(w, 1.0)
+        self.assertGreater(max(weights), 2.0)     # the R 3.6 m hairpin is penalised
+
+    def test_weighted_line_still_passes_checks(self):
+        track = loop_with_hairpin(radius=6.0, straight=60.0)
+        planned = sc.plan_path(track, obstacles=())
+        report = sc.check_planned_path(track, planned, ())
+        self.assertTrue(report["ok"], report)
+
+
 if __name__ == "__main__":
     unittest.main()
