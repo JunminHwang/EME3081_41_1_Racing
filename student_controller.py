@@ -510,7 +510,7 @@ def plan_velocity(path):
               for k in path.kappa]
 
     # ===== 추가 코드 시작 =====
-    SMOOTH_DISTANCE = 6.0
+    SMOOTH_DISTANCE = 4.0
 
     raw_speeds = speeds.copy()
 
