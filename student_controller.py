@@ -491,7 +491,7 @@ def check_planned_path(reference_points, planned, obstacles=PP_OBSTACLES):
 
 # MATLAB experimental settings; not validated CARLA vehicle limits.
 VELOCITY_MAX = 15.28
-VELOCITY_AY = 25
+VELOCITY_AY = 20
 VELOCITY_ACCEL = 8.5
 VELOCITY_DECEL = 6.5
 VELOCITY_ACCEL_MIN = 4.5
