@@ -132,10 +132,10 @@ class ReferencePath:
 # 코스 데이터 (CARLA 월드 좌표, m) - 공지사항 '사전 공지 데이터' 기준
 # ---------------------------------------------------------------------------
 PP_OBSTACLE_TAGS = {
-    1: (84.0, -59.4),     # 태그 1: 동쪽 세로 직선
-    2: (60.71, -67.66),   # 태그 2: 남쪽 반환 구간 (커브 바로 옆)
-    3: (-5.625, 24.0),    # 태그 3: 북서쪽 가로 직선
-    4: (64.975, 24.0),    # 태그 4: 북동쪽 가로 직선 (커브 바로 옆)
+    1: (-196.77, 223.91),    
+    2: (-248.85, 138.42),  
+    3: (-69.44, -48.91),   
+    4: (79.53, -75.77),  
 }
 PP_OBSTACLES = tuple(PP_OBSTACLE_TAGS[t] for t in sorted(PP_OBSTACLE_TAGS))   # 전체 4곳
 
@@ -195,12 +195,23 @@ PP_SIDE_WINDOW = 12.0             # 비켜갈 방향을 정할 때 장애물 앞
 # ---------------------------------------------------------------------------
 # 레이싱 라인 (코너를 크게 돌아 감속을 줄이는 경로)
 # ---------------------------------------------------------------------------
-PP_RACE_HALF_WIDTH = 1.5          # 레이싱 라인이 기준 경로에서 벗어날 수 있는 최대 거리 (m). 0이면 끔
+PP_RACE_HALF_WIDTH = 2.4          # 레이싱 라인이 기준 경로에서 벗어날 수 있는 최대 거리 (m). 0이면 끔
 #   도로 끝까지의 한계는 2.9 m. 기준 경로가 도로 중앙이 아닐 수도 있어서 여유를 둔 값.
 #   1.0 m만 써도 이상적 랩타임 개선의 대부분을 얻는다 (연습 코스 계산 기준).
 PP_RACE_CENTER_WEIGHT = 1e-4      # 직선에서는 가운데로 돌아오려는 성질의 세기 (클수록 덜 벗어남)
-PP_RACE_ITERS = 1500              # 최적화 반복 횟수 (연습 코스 기준 약 1초)
+PP_RACE_ITERS = 3000              # 최적화 반복 횟수 (코너 가중치 때문에 수렴이 느려져 1500 → 3000)
 PP_RACE_START_FIX = 3.0           # 출발점 앞뒤 ±3 m는 기준 경로 그대로 (차가 스폰되는 위치와 맞춤)
+PP_RACE_KAPPA_TARGET = 0.9 * PP_KAPPA_LIMIT   # 레이싱 라인이 넘지 않을 곡률 (약 0.257 1/m, 반지름 약 3.9 m)
+PP_RACE_GUARD_ROUNDS = 4          # 그래도 넘는 곳이 있으면 그 주변만 바깥쪽으로 밀며 다시 최적화하는 횟수
+PP_RACE_GUARD_WINDOW = 6.0        # 다시 조일 때 문제 지점 앞뒤로 함께 조이는 거리 (m)
+PP_RACE_GUARD_STEP = 0.3          # 한 번에 바깥쪽으로 미는 거리 (m)
+# 코너 가중치: 속도를 깎는 급한 곳의 꺾임에 더 큰 벌점을 준다 (맵과 무관, 곡률로만 판단)
+#   가중치 = 1 + GAIN × (max(0, 주변 평균 |곡률| - CORNER_KAPPA) / 0.1)²
+#   → 직선·완만한 곳은 1 이라 조금 휘어도 싸고, 급커브는 비싸서
+#     최적화가 직선 쪽에서 미리 바깥으로 빠져 코너를 더 크게 돌게 된다.
+PP_RACE_CORNER_KAPPA = 0.064      # 이보다 급하면 속도가 곡률에 묶이는 코너로 본다 (실측 횡가속도 약 15 / 최고속도² ≈ 0.064)
+PP_RACE_CORNER_GAIN = 3.0         # 급커브 벌점 세기. 0이면 끔 (기존과 같은 '꺾임 총합 최소')
+PP_RACE_CORNER_SMOOTH = 2.0       # 곡률을 앞뒤 ±2 m 평균해서 쓴다 (점 하나의 튀는 값 무시)
 
 
 def _pp_arc_gap(path, s_a, s_b):
@@ -317,10 +328,14 @@ def _pp_avoid_offset(path, i, targets):
     return (1.0 - free) * wt_sum / w_sum if w_sum > 0 else 0.0
 
 
-def _pp_race_bounds(path, targets):
+def _pp_race_bounds(path, targets, inner_cap=None):
     """[레이싱 모드] 점마다 옆 이동량 d가 가질 수 있는 범위 [lo, hi].
 
     - 기본: ±PP_RACE_HALF_WIDTH
+    - 급커브(맵과 무관하게 곡률로 판단): 기준 반지름 R에서 안쪽으로 d만큼 가면 반지름이
+      약 R - d 가 되므로, 안쪽 이동을 R - 1/PP_RACE_KAPPA_TARGET 이하로 제한한다.
+      → 헤어핀처럼 급한 곳에서 레이싱 라인이 안쪽으로 파고들어 더 급해지는 것을 막는다.
+    - inner_cap: 다시 최적화할 때 점마다 따로 줄인 안쪽 이동 한계 (없으면 위 규칙만)
     - 출발점 근처(±PP_RACE_START_FIX): 0 으로 고정 (스폰 위치와 경로를 맞춤)
     - 장애물 근처: 정한 쪽으로 '최소한 기본 모드만큼은' 비켜가도록 한쪽 경계를 막고,
       반대쪽 경계는 도로 한계(2.9 m)까지 넓혀 준다. 램프 구간은 weight로 서서히.
@@ -329,6 +344,15 @@ def _pp_race_bounds(path, targets):
     race = min(PP_RACE_HALF_WIDTH, limit)
     lo, hi = [-race] * path.n, [race] * path.n
     for i in range(path.n):
+        k = path.kappa[i]
+        if abs(k) > 1e-6:
+            inward = max(0.0, 1.0 / abs(k) - 1.0 / PP_RACE_KAPPA_TARGET)
+            if inner_cap is not None:
+                inward = min(inward, inner_cap[i])
+            if k > 0:
+                hi[i] = min(hi[i], inward)      # 왼쪽으로 도는 커브: 안쪽 = +d
+            else:
+                lo[i] = max(lo[i], -inward)     # 오른쪽으로 도는 커브: 안쪽 = -d
         if abs(_pp_arc_gap(path, path.s[i], 0.0)) <= PP_RACE_START_FIX:
             lo[i] = hi[i] = 0.0
     for s_o, target in targets:
@@ -346,12 +370,35 @@ def _pp_race_bounds(path, targets):
     return lo, hi
 
 
-def _pp_race_offsets(path, targets, start=None):
+def _pp_corner_weights(path):
+    """점마다 꺾임 벌점의 가중치 W_i (≥ 1). PP_RACE_CORNER_* 설명 참고.
+
+    기준 경로의 |곡률|을 앞뒤 ±PP_RACE_CORNER_SMOOTH m 평균한 값 K_i 로
+    W_i = 1 + GAIN × (max(0, K_i - PP_RACE_CORNER_KAPPA) / 0.1)²
+    """
+    n = path.n
+    weights = []
+    for i in range(n):
+        total, count = abs(path.kappa[i]), 1
+        for direction in (1, -1):
+            j = (i + direction) % n
+            while j != i and abs(_pp_arc_gap(path, path.s[j], path.s[i])) <= PP_RACE_CORNER_SMOOTH:
+                total += abs(path.kappa[j])
+                count += 1
+                j = (j + direction) % n
+        excess = max(0.0, total / count - PP_RACE_CORNER_KAPPA) / 0.1
+        weights.append(1.0 + PP_RACE_CORNER_GAIN * excess * excess)
+    return weights
+
+
+def _pp_race_offsets(path, targets, start=None, inner_cap=None, weights=None):
     """[레이싱 모드] 곡률이 가장 작아지는 옆 이동량 d를 최적화로 구한다.
 
     점 i의 새 위치 P_i = R_i + d_i·N_i  (R: 기준 점, N: 왼쪽 법선)
-    최소화할 값 = Σ |P_(i-1) - 2·P_i + P_(i+1)|²  +  가중치 × Σ d_i²
+    최소화할 값 = Σ W_i·|P_(i-1) - 2·P_i + P_(i+1)|²  +  가중치 × Σ d_i²
       - 앞항: 연속한 세 점이 얼마나 꺾였는지(≈ 곡률²). 작을수록 코너를 크게 돈다.
+        W_i(코너 가중치, 없으면 1)가 큰 급커브일수록 꺾임을 더 아껴서,
+        그 앞 직선에서 미리 바깥으로 빠지는 쪽을 택하게 된다.
       - 뒷항: 필요 없으면 도로 가운데로 돌아오게 하는 약한 힘.
     조건  = lo_i ≤ d_i ≤ hi_i  (도로 폭, 출발점, 장애물)
 
@@ -359,28 +406,65 @@ def _pp_race_offsets(path, targets, start=None):
     볼록 문제라 반복하면 하나의 최적해로 수렴한다.
     """
     n = path.n
-    lo, hi = _pp_race_bounds(path, targets)
+    lo, hi = _pp_race_bounds(path, targets, inner_cap)
     rx = [p[0] for p in path.points]
     ry = [p[1] for p in path.points]
     nx = [-math.sin(a) for a in path.yaw]
     ny = [math.cos(a) for a in path.yaw]
     w = PP_RACE_CENTER_WEIGHT
-    step = 1.0 / (32.0 + 2.0 * w)   # 1 / (기울기의 최대 변화율)
+    cw = weights if weights is not None else [1.0] * n
+    step = 1.0 / (32.0 * max(cw) + 2.0 * w)   # 1 / (기울기의 최대 변화율)
     d = [min(hi[i], max(lo[i], (start[i] if start else 0.0))) for i in range(n)]
+    # 이전 해에서 이어서 풀 때(start 있음)는 이미 답 근처라 반복을 절반만 한다.
+    iters = PP_RACE_ITERS if start is None else PP_RACE_ITERS // 2
+
+    def prev(a):
+        return a[-1:] + a[:-1]          # prev(a)[i] = a[i-1]  (폐곡선이라 처음의 앞은 끝)
+
+    def nxt(a):
+        return a[1:] + a[:1]            # nxt(a)[i]  = a[i+1]
+
     y, t = d[:], 1.0
-    for _ in range(PP_RACE_ITERS):
-        px = [rx[i] + y[i] * nx[i] for i in range(n)]
-        py = [ry[i] + y[i] * ny[i] for i in range(n)]
-        qx = [px[i - 1] - 2.0 * px[i] + px[(i + 1) % n] for i in range(n)]
-        qy = [py[i - 1] - 2.0 * py[i] + py[(i + 1) % n] for i in range(n)]
-        gx = [qx[i - 1] - 2.0 * qx[i] + qx[(i + 1) % n] for i in range(n)]
-        gy = [qy[i - 1] - 2.0 * qy[i] + qy[(i + 1) % n] for i in range(n)]
-        new = [min(hi[i], max(lo[i], y[i] - step * (2.0 * (gx[i] * nx[i] + gy[i] * ny[i]) + 2.0 * w * y[i])))
-               for i in range(n)]
+    for _ in range(iters):
+        px = [a + b * c for a, b, c in zip(rx, y, nx)]
+        py = [a + b * c for a, b, c in zip(ry, y, ny)]
+        qx = [c * (a - 2.0 * b + e) for c, a, b, e in zip(cw, prev(px), px, nxt(px))]
+        qy = [c * (a - 2.0 * b + e) for c, a, b, e in zip(cw, prev(py), py, nxt(py))]
+        gx = [a - 2.0 * b + e for a, b, e in zip(prev(qx), qx, nxt(qx))]
+        gy = [a - 2.0 * b + e for a, b, e in zip(prev(qy), qy, nxt(qy))]
+        new = [min(h, max(l, yi - step * (2.0 * (gxi * nxi + gyi * nyi) + 2.0 * w * yi)))
+               for l, h, yi, gxi, gyi, nxi, nyi in zip(lo, hi, y, gx, gy, nx, ny)]
         t_next = (1.0 + math.sqrt(1.0 + 4.0 * t * t)) / 2.0
-        y = [new[i] + (t - 1.0) / t_next * (new[i] - d[i]) for i in range(n)]
+        momentum = (t - 1.0) / t_next
+        y = [a + momentum * (a - b) for a, b in zip(new, d)]
         d, t = new, t_next
     return d
+
+
+def _pp_apply_offsets(path, offsets):
+    """각 기준 점을 왼쪽 법선 방향 (-sin yaw, cos yaw)으로 offsets[i]만큼 옮긴 점 리스트."""
+    return [(x - math.sin(path.yaw[i]) * offsets[i], y + math.cos(path.yaw[i]) * offsets[i])
+            for i, (x, y) in enumerate(path.points)]
+
+
+def _pp_race_line(path, targets, start=None):
+    """레이싱 라인을 구하고, 곡률이 PP_RACE_KAPPA_TARGET 을 넘는 곳이 남으면 그 주변만
+    안쪽 이동 한계를 PP_RACE_GUARD_STEP 씩 줄여 다시 최적화한다 (맵 형태와 무관한 일반 규칙)."""
+    inner_cap = [math.inf] * path.n
+    weights = _pp_corner_weights(path)
+    offsets = _pp_race_offsets(path, targets, start, weights=weights)
+    for _ in range(PP_RACE_GUARD_ROUNDS):
+        kappa = ReferencePath(_pp_apply_offsets(path, offsets)).kappa
+        bad = [i for i in range(path.n) if abs(kappa[i]) > PP_RACE_KAPPA_TARGET]
+        if not bad:
+            break
+        for b in bad:
+            for i in range(path.n):
+                if abs(_pp_arc_gap(path, path.s[i], path.s[b])) <= PP_RACE_GUARD_WINDOW:
+                    inside = offsets[i] if path.kappa[i] > 0 else -offsets[i]   # 지금 안쪽으로 간 거리
+                    inner_cap[i] = min(inner_cap[i], max(0.0, inside - PP_RACE_GUARD_STEP))
+        offsets = _pp_race_offsets(path, targets, offsets, inner_cap, weights)
+    return offsets
 
 
 def plan_path(points, obstacles=None):
@@ -402,19 +486,20 @@ def plan_path(points, obstacles=None):
         # 1) 장애물 없이 코너를 가장 완만하게 도는 옆 이동량을 먼저 구하고
         # 2) 그 라인이 지나가는 쪽으로 장애물을 비켜가도록 방향을 정한 뒤
         # 3) 장애물 조건까지 넣어 다시 최적화한다.
-        free_line = _pp_race_offsets(path, [])
+        free_line = _pp_race_line(path, [])
         targets = _pp_obstacle_targets(
             path, obstacles, lambda s_o: free_line[_pp_nearest_index(path, s_o)])
-        offsets = _pp_race_offsets(path, targets, free_line) if targets else free_line
+        offsets = _pp_race_line(path, targets, free_line) if targets else free_line
+        if not check_planned_path(points, _pp_apply_offsets(path, offsets), obstacles)["ok"]:
+            # 처음 보는 맵에서 레이싱 라인이 기준을 못 지키면 안전한 기본 모드로 되돌아간다.
+            print("[path_planner] WARNING: racing line failed checks; falling back to centre-line avoidance")
+            targets = _pp_obstacle_targets(path, obstacles)
+            offsets = [_pp_avoid_offset(path, i, targets) for i in range(path.n)]
     else:
         # [기본 모드] 기준 경로 그대로 + 장애물 근처만 코사인 곡선으로 비켜가기
         targets = _pp_obstacle_targets(path, obstacles)
         offsets = [_pp_avoid_offset(path, i, targets) for i in range(path.n)]
-    planned = []
-    for i, (x, y) in enumerate(path.points):
-        # 왼쪽 법선 방향 (-sin yaw, cos yaw) 으로 offset만큼 이동
-        yaw = path.yaw[i]
-        planned.append((x - math.sin(yaw) * offsets[i], y + math.cos(yaw) * offsets[i]))
+    planned = _pp_apply_offsets(path, offsets)
 
     # 만든 경로를 스스로 검사해서 문제가 있으면 콘솔에 경고 출력
     # (주행을 막지는 않는다. 테스트에서는 실패로 잡는다)
@@ -544,6 +629,7 @@ def plan_velocity(path):
 
     return speeds
 
+
 # ============================================================================
 # 05 VEHICLE CONTROL (vehicle-control)
 # ============================================================================
@@ -556,26 +642,37 @@ BASELINE_K_E = 1.0
 BASELINE_K_SOFT = 1.0  # m/s
 BASELINE_KP = 0.35
 BASELINE_KI = 0.08
+BASELINE_KD = 0.0  # Integral-reset PI baseline; 0.01 for PID comparison
+D_FILTER_TAU = 0.15  # seconds
+CURVATURE_FF_GAIN = 0.50  # selected from final-course preview; 0.0 disables feedforward
 MAX_TRACK_DISTANCE = 2.5  # m; stop and inspect
 
 
 class StanleyBaseline:
-    """Front-axle Stanley + PI with the existing team module interface."""
+    """Front-axle Stanley + integral-reset PID with brake priority."""
 
     def __init__(self, path, speeds, *, k_e=BASELINE_K_E,
                  k_soft=BASELINE_K_SOFT, kp=BASELINE_KP, ki=BASELINE_KI,
-                 curvature_feedforward=False):
+                 curvature_feedforward=False, kd=BASELINE_KD,
+                 curvature_ff_gain=1.0):
         self.path = path
         self.speeds = tuple(speeds)
         if len(self.speeds) != path.n or not all(
                 math.isfinite(v) and v >= 0 for v in self.speeds):
             raise ValueError("Velocity profile must contain n finite nonnegative speeds")
-        if not all(math.isfinite(v) and v >= 0 for v in (k_e, kp, ki)):
+        if not all(math.isfinite(v) and v >= 0 for v in (k_e, kp, ki, kd)):
             raise ValueError("Controller gains must be finite and nonnegative")
         if not math.isfinite(k_soft) or k_soft <= 0:
             raise ValueError("Softening constant must be finite and positive")
         self.k_e, self.k_soft, self.kp, self.ki = k_e, k_soft, kp, ki
+        self.kd = kd
+        self.prev_speed = None
+        self.filtered_accel = 0.0
+        self.longitudinal_last = None
+        if not math.isfinite(curvature_ff_gain) or not 0.0 <= curvature_ff_gain <= 1.0:
+            raise ValueError("Curvature feedforward gain must be in [0, 1]")
         self.curvature_feedforward = curvature_feedforward
+        self.curvature_ff_gain = curvature_ff_gain
         self.prev_s = None
         self.progress = 0.0
         self.integral = 0.0
@@ -605,7 +702,10 @@ class StanleyBaseline:
         # CARLA +yaw and +steer both turn toward +y from +x.
         e_y = -math.sin(ref_yaw) * (qx - fx) + math.cos(ref_yaw) * (qy - fy)
         cte = math.atan2(self.k_e * e_y, speed + self.k_soft)
-        ff = math.atan(WHEELBASE * kappa) if self.curvature_feedforward else 0.0
+        # Experimental correction: front-axle Stanley already accounts for
+        # part of the required turn through its heading error.
+        ff = (self.curvature_ff_gain * math.atan(WHEELBASE * kappa)
+              if self.curvature_feedforward else 0.0)
         requested = heading + cte + ff
         limited = clip(requested, -MAX_STEER, MAX_STEER)
         delta = clip(limited, self.last_delta - STEER_RATE * CONTROL_DT,
@@ -615,13 +715,32 @@ class StanleyBaseline:
         # Keep the shared velocity-planning interface and interpolate in arc length.
         v_ref = self.path.interpolate(self.speeds, s)
         error = v_ref - speed
-        trial = self.integral + error * CONTROL_DT
-        u_trial = self.kp * error + self.ki * trial
-        # Conditional integration: do not integrate further into saturation.
-        if (-1.0 <= u_trial <= 1.0 or (u_trial > 1.0 and error < 0.0)
-                or (u_trial < -1.0 and error > 0.0)):
-            self.integral = trial
-        effort = clip(self.kp * error + self.ki * self.integral, -1.0, 1.0)
+        # Derivative on measurement avoids derivative kick on reference changes.
+        dt = CONTROL_DT
+        raw_accel = 0.0 if self.prev_speed is None else (speed - self.prev_speed) / dt
+        self.prev_speed = speed
+        alpha = dt / (D_FILTER_TAU + dt)
+        self.filtered_accel += alpha * (raw_accel - self.filtered_accel)
+        p_term = self.kp * error
+        d_term = -self.kd * self.filtered_accel
+
+        # Preserve E3's overspeed brake priority. In particular, a positive
+        # D term during deceleration must not cancel the P braking command.
+        reset = error < 0.0
+        if reset:
+            self.integral = 0.0
+            effort_raw = min(p_term, p_term + d_term)
+        else:
+            trial = self.integral + error * dt
+            u_trial = p_term + self.ki * trial + d_term
+            if self.ki > 0.0 and u_trial <= 1.0:
+                self.integral = trial
+            effort_raw = p_term + self.ki * self.integral + d_term
+        effort = clip(effort_raw, -1.0, 1.0)
+        self.longitudinal_last = (error, p_term, self.ki * self.integral,
+                                  d_term, self.integral, int(reset),
+                                  raw_accel, self.filtered_accel,
+                                  effort_raw, effort, dt)
         throttle, brake = max(0.0, effort), max(0.0, -effort)
 
         # Preserve the integration logger's existing ten-field contract.
@@ -639,7 +758,10 @@ _controller = None
 
 def make_controller(filename):
     path = ReferencePath(plan_path(load_xy(filename)))
-    return StanleyBaseline(path, plan_velocity(path))
+    # Override the gain without editing the file between comparison runs.
+    gain = float(os.environ.get("RACING_CURVATURE_FF_GAIN", str(CURVATURE_FF_GAIN)))
+    return StanleyBaseline(path, plan_velocity(path),
+                           curvature_feedforward=(gain != 0.0), curvature_ff_gain=gain)
 
 
 def compute_control(state):
@@ -664,6 +786,8 @@ def main():
     _controller = make_controller(args.path)
     print(f"Path: {args.path} | {_controller.path.n} points | {_controller.path.length:.1f} m")
     print(f"K={STANLEY_K}, baseline target={TARGET_SPEED}, Kp={SPEED_KP}")
+    print(f"Curvature FF gain={_controller.curvature_ff_gain:g} | "
+          f"longitudinal Kp={_controller.kp:g}, Ki={_controller.ki:g}, Kd={_controller.kd:g}")
     client = CarlaControlClient(CarlaConfig(host=args.host, port=args.port))
     try:
         client.connect()
@@ -673,7 +797,10 @@ def main():
             writer.writerow(["wall_time_s","x_m","y_m","yaw_rad","speed_mps",
                 "measured_steering_rad","target_mps","s_m","distance_m","cte_m",
                 "heading_error_rad","curvature_1pm","ff_rad","cte_term_rad",
-                "requested_rad","limited_rad","throttle","steer","brake"])
+                "requested_rad","limited_rad","throttle","steer","brake",
+                "speed_error_mps","p_term","i_term","d_term","integral_state",
+                "integral_reset_flag","raw_accel_mps2","filtered_accel_mps2",
+                "effort_raw","effort_clipped","control_dt_s"])
             count = 0
             while True:
                 state = client.step()
@@ -681,7 +808,8 @@ def main():
                 client.send_control(cmd)
                 elapsed = time.monotonic()-start
                 writer.writerow([elapsed,state.x_m,state.y_m,state.heading_rad,state.velocity_mps,
-                    state.steering_angle_rad,*_controller.last,cmd.throttle,cmd.steer,cmd.brake])
+                    state.steering_angle_rad,*_controller.last,cmd.throttle,cmd.steer,cmd.brake,
+                    *_controller.longitudinal_last])
                 if count % 60 == 0:
                     f.flush()
                     print(f"t={elapsed:.1f}s v={state.velocity_mps:.2f} "
