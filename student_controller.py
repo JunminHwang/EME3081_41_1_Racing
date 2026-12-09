@@ -624,8 +624,24 @@ BASELINE_KP = 0.35
 BASELINE_KI = 0.08
 BASELINE_KD = 0.0  # Integral-reset PI baseline; 0.01 for PID comparison
 D_FILTER_TAU = 0.15  # seconds
-CURVATURE_FF_GAIN = 0.50  # selected from final-course preview; 0.0 disables feedforward
+CURVATURE_FF_GAIN = 0.75  # 0.50 → 0.75 after steering-ratio compensation (Monaco log: still ~0.7 m wide in corners); 0.0 disables
 MAX_TRACK_DISTANCE = 2.5  # m; stop and inspect
+# 조향 비율 보정: steer 1.0을 보내도 실제 앞바퀴(좌우 평균)는 20°보다 덜 꺾이고,
+# 빨라질수록 더 덜 꺾인다 (공지: '속도별 조향 설정'). 모나코 로그 2개에서 맞춘 값:
+#   실제 조향각 ≈ r(v) × 20° × steer,   r(v) = 0.85 - 0.0068·v  (10 m/s → 0.78, 15 m/s → 0.75)
+# 원하는 실제 각도를 r(v)로 나눠서 보내면 원하는 만큼 꺾인다.
+# 끄려면 실행 전에 RACING_STEER_COMP=0 (이전 동작과 같아짐)
+STEER_RATIO_0 = 0.85
+STEER_RATIO_SLOPE = 0.0068  # 1/(m/s)
+STEER_RATIO_MIN = 0.60
+STEER_COMP = os.environ.get("RACING_STEER_COMP", "1").strip() not in ("0", "off", "false")
+
+
+def steer_ratio(speed):
+    """steer 1.0일 때 실제 조향각 / MAX_STEER (속도에 따라 줄어듦). 보정을 끄면 1."""
+    if not STEER_COMP:
+        return 1.0
+    return clip(STEER_RATIO_0 - STEER_RATIO_SLOPE * speed, STEER_RATIO_MIN, 1.0)
 
 
 class StanleyBaseline:
@@ -687,7 +703,9 @@ class StanleyBaseline:
         ff = (self.curvature_ff_gain * math.atan(WHEELBASE * kappa)
               if self.curvature_feedforward else 0.0)
         requested = heading + cte + ff
-        limited = clip(requested, -MAX_STEER, MAX_STEER)
+        # 지금 속도에서 실제로 낼 수 있는 최대 앞바퀴 각도로 제한 (보정 끄면 MAX_STEER)
+        max_real = MAX_STEER * steer_ratio(speed)
+        limited = clip(requested, -max_real, max_real)
         delta = clip(limited, self.last_delta - STEER_RATE * CONTROL_DT,
                      self.last_delta + STEER_RATE * CONTROL_DT)
         self.last_delta = delta
@@ -725,7 +743,8 @@ class StanleyBaseline:
 
         # Preserve the integration logger's existing ten-field contract.
         self.last = (v_ref, s, distance, e_y, heading, kappa, ff, cte, requested, delta)
-        return throttle, delta / MAX_STEER, brake
+        # delta는 '실제로 꺾고 싶은 앞바퀴 각도'. steer 1.0 = max_real 이므로 그 비율로 보낸다.
+        return throttle, clip(delta / max_real, -1.0, 1.0), brake
 
 
 # ============================================================================
@@ -768,6 +787,8 @@ def main():
     print(f"K={STANLEY_K}, baseline target={TARGET_SPEED}, Kp={SPEED_KP}")
     print(f"Curvature FF gain={_controller.curvature_ff_gain:g} | "
           f"longitudinal Kp={_controller.kp:g}, Ki={_controller.ki:g}, Kd={_controller.kd:g}")
+    print(f"Steering ratio compensation: {'ON' if STEER_COMP else 'OFF'} "
+          f"(r = {STEER_RATIO_0:g} - {STEER_RATIO_SLOPE:g}*v)")
     client = CarlaControlClient(CarlaConfig(host=args.host, port=args.port))
     try:
         client.connect()
